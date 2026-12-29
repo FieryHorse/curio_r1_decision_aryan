@@ -53,4 +53,4 @@ The agent uses Python-based rules for deterministic decision-making. No external
 
 ## Demo recording
 
-(https://drive.google.com/file/d/1W1kEr5IVP6uuXA1lhxDF-1g6A76qmepk/view?usp=sharing)
+[Watch the demo recording](https://drive.google.com/file/d/1W1kEr5IVP6uuXA1lhxDF-1g6A76qmepk/view)
