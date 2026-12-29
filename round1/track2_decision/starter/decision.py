@@ -66,6 +66,7 @@ def parse_mission(instruction):
 
 
 
+
 def decide(instruction, current_observation, prior_experiences, current_run_memory):
     """Choose the next action based on the mission and available information."""
 
@@ -75,7 +76,9 @@ def decide(instruction, current_observation, prior_experiences, current_run_memo
     reason = ""
     confidence = 0.0
     unknowns = []
+
     actions_remaining = current_observation.get("actions_remaining", 0)
+
     if actions_remaining == 0:
         action = {
             "action": "STOP_AND_REPORT",
@@ -83,23 +86,25 @@ def decide(instruction, current_observation, prior_experiences, current_run_memo
         }
         reason = "No actions remaining."
         confidence = 1.0
+
     else:
-        # Get all detected objects
         detections = current_observation.get("detections", [])
 
         # Identify cups
         cups = []
 
         for obj in detections:
-            if obj.get("label") == "cup":
+            if obj.get("label") in ["cup", "mug"]:
                 cups.append(obj)
 
-        # Create a lookup dictionary for detected objects
+        # Create object lookup
         objects_by_id = {}
 
         for obj in detections:
-            objects_by_id[obj["det_id"]] = obj
+            if obj.get("det_id") is not None:
+                objects_by_id[obj["det_id"]] = obj
 
+        # Verify cup-saucer relationship
         verified_cups = []
 
         for cup in cups:
@@ -122,6 +127,7 @@ def decide(instruction, current_observation, prior_experiences, current_run_memo
             }
             reason = "Found exactly one cup next to a saucer."
             confidence = 0.95
+
         elif len(verified_cups) > 1:
             action = {
                 "action": "STOP_AND_REPORT",
@@ -130,55 +136,192 @@ def decide(instruction, current_observation, prior_experiences, current_run_memo
             reason = "The target is ambiguous."
             confidence = 0.95
             unknowns.append("Which of the multiple matching cups is intended.")
+
+        elif cups:
+            action = {
+                "action": "INSPECT",
+                "target": cups[0]["det_id"]
+            }
+            reason = "A cup was detected, but its relationship with a saucer is unverified."
+            confidence = 0.7
+            unknowns.append("Whether the cup is next to a saucer.")
+
         else:
-            if cups:
-                action = {
-                    "action": "INSPECT",
-                    "target": cups[0]["det_id"]
-                }
-                reason = "A cup was detected, but its relationship with a saucer is unverified."
-                confidence = 0.7
-                unknowns.append("Whether the cup is next to a saucer.")
-            else:
-                exits = current_observation.get("exits", [])
-                failed_directions = []
-                for experience in current_run_memory:
-                    if (
-                        experience.get("action", {}).get("action") == "MOVE_TO_ADJACENT_LOCATION"
-                        and experience.get("outcome") == "door_locked"
-                    ):
-                        failed_directions.append(
-                            experience["action"].get("direction")
+            exits = current_observation.get("exits", [])
+            current_location = current_observation.get("location_id")
+            current_type = current_observation.get("location_type")
+
+            dead_end_types = []
+
+            for experience in prior_experiences:
+                if (
+                    experience.get("outcome") == "failure"
+                    and "dead_end" in experience.get("tags", [])
+                ):
+                    dead_end_types.append(
+                        experience.get("situation", {}).get("location_type")
+                    )
+
+            # Extract prior experiences
+            prior_successful_moves = []
+            prior_failed_moves = []
+            lessons = []
+
+            for experience in prior_experiences:
+
+                action_info = experience.get("action", {})
+                outcome = experience.get("outcome")
+
+                if action_info.get("action") == "MOVE_TO_ADJACENT_LOCATION":
+
+                    if outcome == "success":
+                        prior_successful_moves.append(experience)
+
+                    elif outcome == "failure":
+                        prior_failed_moves.append(experience)
+
+                lesson = experience.get("lesson", "")
+                if lesson:
+                    lessons.append(lesson)
+
+            # Extract current-run movement history
+            successful_current_moves = []
+            failed_directions = []
+
+            for experience in current_run_memory:
+
+                action_info = experience.get("action", {})
+
+                if action_info.get("action") == "MOVE_TO_ADJACENT_LOCATION":
+
+                    if experience.get("outcome") == "success":
+                        successful_current_moves.append(
+                            (
+                                experience.get("location_id"),
+                                action_info.get("direction")
+                            )
                         )
-                available_exits = [
-                    direction for direction in exits
-                    if direction not in failed_directions
-                ]
-                if available_exits:
-                    direction = available_exits[0]
 
-                    action = {
-                        "action": "MOVE_TO_ADJACENT_LOCATION",
-                        "direction": direction
-                    }
+                    elif experience.get("reason") == "door_locked":
+                        failed_directions.append(
+                            action_info.get("direction")
+                        )
 
-                    reason = "No cup detected. Exploring an available doorway."
-                    confidence = 0.7
-                else:
-                    action = {
-                        "action": "STOP_AND_REPORT",
-                        "report": "No unexplored available exits remain."
-                    }
+            # Identify kitchen directions when restricted
+            if "do not enter kitchen" in mission.get("constraints", []):
 
-                    reason = "All available exits have already failed."
-                    confidence = 0.9
-        return {
-            "action": action,
-            "reason": reason,
-            "confidence": confidence,
-            "unknowns": unknowns,
-            "source": "rules"
-        }
+                glimpses = current_observation.get("glimpses", {})
+
+                for direction, objects in glimpses.items():
+                    if all(item in objects for item in ["counter", "fridge", "stove"]):
+                        failed_directions.append(direction)
+
+                for obj in detections:
+                    if obj.get("label") == "sign":
+
+                        sign_text = obj.get("attributes", {}).get("text", "")
+
+                        if "kitchen" in sign_text.lower() and "(" in sign_text and ")" in sign_text:
+                            direction = sign_text.split("(")[-1].split(")")[0].strip()
+                            failed_directions.append(direction)
+
+            # Remove exits that are currently blocked or already traversed
+            available_exits = [
+                direction for direction in exits
+                if direction not in failed_directions
+                and (current_location, direction) not in successful_current_moves
+            ]
+
+            # Identify exits that may lead to dead ends
+            low_priority_exits = []
+
+            for direction, objects in current_observation.get("glimpses", {}).items():
+
+                if "box" in objects and "storage" in dead_end_types:
+                    low_priority_exits.append(direction)
+
+                if "vacuum" in objects and "closet" in dead_end_types:
+                    low_priority_exits.append(direction)
+
+            # Identify promising exits
+            high_priority_exits = []
+
+            for direction, objects in current_observation.get("glimpses", {}).items():
+
+                if "dining_table" in objects:
+                    high_priority_exits.append(direction)
+
+
+
+            available_exits.sort(
+                key=lambda direction: (
+                    direction in low_priority_exits,
+                    direction not in high_priority_exits
+                )
+            )
+
+            # Find the most recent matching prior movement
+            preferred_direction = None
+            latest_date = ""
+
+            for direction in available_exits:
+
+                for experience in prior_successful_moves + prior_failed_moves:
+
+                    situation = experience.get("situation", {})
+                    action_info = experience.get("action", {})
+
+                    if (
+                        situation.get("location_type") == current_type
+                        and action_info.get("direction") == direction
+                    ):
+
+                        date = experience.get("last_seen", "")
+
+                        if date > latest_date:
+                            latest_date = date
+
+                            if experience.get("outcome") == "success":
+                                preferred_direction = direction
+                            else:
+                                preferred_direction = None
+
+            # Choose direction
+            if preferred_direction:
+                direction = preferred_direction
+
+            elif available_exits:
+                direction = available_exits[0]
+
+            else:
+                direction = None
+
+            if direction:
+                action = {
+                    "action": "MOVE_TO_ADJACENT_LOCATION",
+                    "direction": direction
+                }
+
+                reason = "Exploring an available exit, using prior experience where relevant."
+                confidence = 0.75
+
+            else:
+                action = {
+                    "action": "STOP_AND_REPORT",
+                    "report": "No unexplored available exits remain."
+                }
+
+                reason = "All available exits are blocked or already explored."
+                confidence = 0.9
+
+    return {
+        "action": action,
+        "reason": reason,
+        "confidence": confidence,
+        "unknowns": unknowns,
+        "source": "rules"
+    }
+
 
 
 def check_format(action, observation):

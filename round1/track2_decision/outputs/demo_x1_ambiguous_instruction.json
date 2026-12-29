@@ -32,8 +32,8 @@
         "action": "MOVE_TO_ADJACENT_LOCATION",
         "direction": "N"
       },
-      "reason": "No cup detected. Exploring an available doorway.",
-      "confidence": 0.7,
+      "reason": "Exploring an available exit, using prior experience where relevant.",
+      "confidence": 0.75,
       "unknowns": [],
       "source": "rules",
       "format_problems": []
