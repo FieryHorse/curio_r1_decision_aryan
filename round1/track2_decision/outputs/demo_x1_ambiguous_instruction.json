@@ -14,7 +14,31 @@
     "prior_experience_ids": [],
     "current_run_memory": []
   },
-  "output": null,
-  "status": "not_implemented",
-  "note": "parse_mission"
+  "output": {
+    "mission": {
+      "goal": null,
+      "required_evidence": [
+        "picture of target"
+      ],
+      "constraints": [],
+      "finish": null,
+      "missing_or_ambiguous": [
+        "Target or spatial relationship not clearly specified",
+        "Finish condition not specified"
+      ]
+    },
+    "decision": {
+      "action": {
+        "action": "MOVE_TO_ADJACENT_LOCATION",
+        "direction": "N"
+      },
+      "reason": "No cup detected. Exploring an available doorway.",
+      "confidence": 0.7,
+      "unknowns": [],
+      "source": "rules",
+      "format_problems": []
+    }
+  },
+  "status": "ok",
+  "note": ""
 }

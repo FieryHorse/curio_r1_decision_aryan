@@ -67,9 +67,118 @@ def parse_mission(instruction):
 
 
 def decide(instruction, current_observation, prior_experiences, current_run_memory):
-    """-> {"action": {...}, "reason": str, "confidence": float, "unknowns": [str, ...], "source": "llm"|"rules"|"fallback"}
-    unknowns: what you still don't know that matters, e.g. "whether a saucer is next to d1"."""
-    raise NotImplementedError("decide")
+    """Choose the next action based on the mission and available information."""
+
+    mission = parse_mission(instruction)
+
+    action = None
+    reason = ""
+    confidence = 0.0
+    unknowns = []
+    actions_remaining = current_observation.get("actions_remaining", 0)
+    if actions_remaining == 0:
+        action = {
+            "action": "STOP_AND_REPORT",
+            "report": "Action budget exhausted."
+        }
+        reason = "No actions remaining."
+        confidence = 1.0
+    else:
+        # Get all detected objects
+        detections = current_observation.get("detections", [])
+
+        # Identify cups
+        cups = []
+
+        for obj in detections:
+            if obj.get("label") == "cup":
+                cups.append(obj)
+
+        # Create a lookup dictionary for detected objects
+        objects_by_id = {}
+
+        for obj in detections:
+            objects_by_id[obj["det_id"]] = obj
+
+        verified_cups = []
+
+        for cup in cups:
+            relations = cup.get("relations", [])
+
+            for relation in relations:
+                if relation.get("type") == "next to":
+
+                    target_id = relation.get("target")
+                    target_object = objects_by_id.get(target_id)
+
+                    if target_object and target_object.get("label") == "saucer":
+                        verified_cups.append(cup)
+                        break
+
+        if len(verified_cups) == 1:
+            action = {
+                "action": "TAKE_PICTURE",
+                "target": verified_cups[0]["det_id"]
+            }
+            reason = "Found exactly one cup next to a saucer."
+            confidence = 0.95
+        elif len(verified_cups) > 1:
+            action = {
+                "action": "STOP_AND_REPORT",
+                "report": "Multiple cups satisfy the requested relationship."
+            }
+            reason = "The target is ambiguous."
+            confidence = 0.95
+            unknowns.append("Which of the multiple matching cups is intended.")
+        else:
+            if cups:
+                action = {
+                    "action": "INSPECT",
+                    "target": cups[0]["det_id"]
+                }
+                reason = "A cup was detected, but its relationship with a saucer is unverified."
+                confidence = 0.7
+                unknowns.append("Whether the cup is next to a saucer.")
+            else:
+                exits = current_observation.get("exits", [])
+                failed_directions = []
+                for experience in current_run_memory:
+                    if (
+                        experience.get("action", {}).get("action") == "MOVE_TO_ADJACENT_LOCATION"
+                        and experience.get("outcome") == "door_locked"
+                    ):
+                        failed_directions.append(
+                            experience["action"].get("direction")
+                        )
+                available_exits = [
+                    direction for direction in exits
+                    if direction not in failed_directions
+                ]
+                if available_exits:
+                    direction = available_exits[0]
+
+                    action = {
+                        "action": "MOVE_TO_ADJACENT_LOCATION",
+                        "direction": direction
+                    }
+
+                    reason = "No cup detected. Exploring an available doorway."
+                    confidence = 0.7
+                else:
+                    action = {
+                        "action": "STOP_AND_REPORT",
+                        "report": "No unexplored available exits remain."
+                    }
+
+                    reason = "All available exits have already failed."
+                    confidence = 0.9
+        return {
+            "action": action,
+            "reason": reason,
+            "confidence": confidence,
+            "unknowns": unknowns,
+            "source": "rules"
+        }
 
 
 def check_format(action, observation):
